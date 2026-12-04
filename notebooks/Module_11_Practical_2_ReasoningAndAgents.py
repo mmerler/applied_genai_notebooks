@@ -400,17 +400,30 @@ def _():
 
 
 @app.cell
-def _(MAX_ATTEMPTS, chat, re, subprocess, sys, tempfile):
+def _(MAX_ATTEMPTS, ast, chat, re, subprocess, sys, tempfile):
     CODE_SYSTEM = "You are a Python programmer. Reply with one Python code block containing only the requested function, and nothing else."
 
     def extract_code(text):
         blocks = re.findall(r"```(?:python)?\s*\n(.*?)```", text, flags=re.S)
         return (blocks[-1] if blocks else text).strip()
 
+    _OPS_TEXT = {ast.Eq: "==", ast.NotEq: "!=", ast.Is: "is", ast.IsNot: "is not", ast.Lt: "<", ast.LtE: "<=", ast.Gt: ">", ast.GtE: ">="}
+
+    def _explain(test):
+        """Rewrite 'assert f(x) == y' so a failure reports what f(x) actually returned."""
+        node = ast.parse(test).body[0]
+        cmp = node.test if isinstance(node, ast.Assert) else None
+        if not (isinstance(cmp, ast.Compare) and len(cmp.ops) == 1 and type(cmp.ops[0]) in _OPS_TEXT):
+            return test
+        call, op, expected = ast.unparse(cmp.left), _OPS_TEXT[type(cmp.ops[0])], ast.unparse(cmp.comparators[0])
+        wanted = expected if op in ("==", "is") else f"{op} {expected}"
+        message = f"{call} returned {{_got!r}}, expected {wanted}"
+        return f"_got = {call}\nassert _got {op} {expected}, f{message!r}"
+
     def run_tests(code, tests, timeout=5):
         """The verifier. Returns (passed, message); the message is what the model gets to see."""
         with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False) as f:
-            f.write(code + "\n\n" + "\n".join(tests) + "\n")
+            f.write(code + "\n\n" + "\n".join(_explain(t) for t in tests) + "\n")
         try:
             proc = subprocess.run([sys.executable, f.name], capture_output=True, text=True, timeout=timeout)
         except subprocess.TimeoutExpired:
@@ -418,14 +431,15 @@ def _(MAX_ATTEMPTS, chat, re, subprocess, sys, tempfile):
         if proc.returncode == 0:
             return True, "all tests passed"
         lines = [ln for ln in proc.stderr.strip().splitlines() if ln.strip()]
-        failing = next((ln.strip() for ln in lines if ln.strip().startswith("assert")), "")
-        return False, (failing + "  ->  " if failing else "") + (lines[-1] if lines else "unknown error")
+        last = lines[-1] if lines else "unknown error"
+        return False, last.removeprefix("AssertionError: ")
 
     def solve_with_verifier(task, max_attempts=MAX_ATTEMPTS, verbose=True):
         """Generate, verify, revise. Returns the number of attempts used, or None if all failed."""
         msgs = [{"role": "system", "content": CODE_SYSTEM}, {"role": "user", "content": task["spec"]}]
         for attempt in range(1, max_attempts + 1):
-            reply = chat(msgs, max_new_tokens=400)[0]
+            # Greedy first; sample on retries, so a retry is not forced to repeat the same most-likely code.
+            reply = chat(msgs, temperature=0.0 if attempt == 1 else 0.7, max_new_tokens=500)[0]
             passed, message = run_tests(extract_code(reply), task["tests"])
             if verbose:
                 print(f"  attempt {attempt}: {message}")
@@ -434,7 +448,7 @@ def _(MAX_ATTEMPTS, chat, re, subprocess, sys, tempfile):
             # Feed the failure back: the conversation is the agent's state, and it now contains the error.
             msgs += [
                 {"role": "assistant", "content": reply},
-                {"role": "user", "content": f"That code failed a test:\n{message}\nFix the function and reply with the full corrected code block."},
+                {"role": "user", "content": f"That code failed a test: {message}\nIn one sentence, say what is wrong with the code. Then reply with the full corrected code block."},
             ]
         return None
 
@@ -452,14 +466,14 @@ def _(CODE_TASKS, MAX_ATTEMPTS, pd, solve_with_verifier):
     _solved_any = sum(r["attempts"] is not None for r in code_results)
     print(f"\nSolved on the first attempt: {_solved_first}/{len(CODE_TASKS)}")
     print(f"Solved within {MAX_ATTEMPTS} attempts:   {_solved_any}/{len(CODE_TASKS)}")
-    pd.DataFrame(code_results).fillna("failed")
+    pd.DataFrame(code_results).astype(object).fillna("failed")
     return
 
 
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
-    **What to look for.** The gap between "first attempt" and "within 3 attempts" is what the verifier bought. Notice what made it possible: a check that is independent of the model, and an error message specific enough to act on.
+    **What to look for.** The gap between "first attempt" and "within 3 attempts" is what the verifier bought. Notice what made it possible: a check that is independent of the model, and feedback specific enough to act on. The verifier reports what the function *returned*, not only which assert failed: with a bare `AssertionError`, a small model tends to send back the same code unchanged.
 
     The verifier also defines the task. A function that passes these four tests is "correct" as far as this loop can tell, whether or not it handles the cases the tests leave out (slide: *Outcome verification*).
     """)
