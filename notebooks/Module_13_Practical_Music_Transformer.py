@@ -14,7 +14,7 @@ def _():
 @app.cell(hide_code=True)
 def _(mo):
     mo.md("""
-    # Module 8: Practical - Music Generation Transformer
+    # Module 13: Practical - Music Generation Transformer
     """)
     return
 
