@@ -1,31 +1,32 @@
 import marimo
 
-__generated_with = "0.17.0"
+__generated_with = "0.23.9"
 app = marimo.App(width="medium")
 
 
 @app.cell
 def _():
     import marimo as mo
+
     return (mo,)
 
 
 @app.cell(hide_code=True)
 def _(mo):
-    mo.md("""# Module 8: Practical - Music Generation Transformer""")
+    mo.md("""
+    # Module 8: Practical - Music Generation Transformer
+    """)
     return
 
 
 @app.cell(hide_code=True)
 def _(mo):
-    mo.md(
-        """
+    mo.md("""
     In this practical, we'll build a transformer model for music generation. Similar to text generation,
     we'll train a model to predict the next note in a sequence, enabling it to compose original melodies.
 
     We'll use a simple piano roll representation where each note is represented by its MIDI pitch value (0-127).
-    """
-    )
+    """)
     return
 
 
@@ -91,26 +92,74 @@ def _():
 
         print("Loading MIDI failed")
 
-    midi_directory = "../data/maestro-v1.0.0/2015"  # Set to "./midi_files" or your MIDI folder path
+    midi_directory = "./data/maestro-v1.0.0/2015"  # Set to "./midi_files" or your MIDI folder path
 
     music_data = load_midi_files(midi_directory)
     print(f"Total musical events: {len(music_data)}")
     print(f"Sample notes: {music_data[:30]}")
     print(f"Note range: {min(music_data)} to {max(music_data)}")
-    return (music_data,)
+    return glob, music_data, os
+
+
+@app.cell
+def _(glob, mo, os):
+    import pretty_midi as _pm
+
+    _SR = 22050
+    _CLIP_SECONDS = 30      # MAESTRO pieces run several minutes, so keep the clip short
+    _NUM_NOTES = 100
+    _NOTE_SECONDS = 0.45
+
+    # Same folder the loader cell reads from
+    _midi_dir = "./data/maestro-v1.0.0/2015"
+    _files = sorted(
+        glob.glob(os.path.join(_midi_dir, "*.mid"))
+        + glob.glob(os.path.join(_midi_dir, "*.midi"))
+    )
+    _example = _files[0]    # change the index to hear a different piece
+
+    # 1) The original performance, with real timing and dynamics
+    _original = _pm.PrettyMIDI(_example)
+    _original_audio = _original.synthesize(fs=_SR)[: _CLIP_SECONDS * _SR]
+
+    # 2) The pitch-only sequence, extracted the same way load_midi_files does it
+    _pitches = [
+        _n.pitch
+        for _inst in _original.instruments if not _inst.is_drum
+        for _n in sorted(_inst.notes, key=lambda _x: _x.start)
+    ][:_NUM_NOTES]
+
+    _flat = _pm.PrettyMIDI()
+    _piano = _pm.Instrument(program=0)
+    for _i, _p in enumerate(_pitches):
+        _piano.notes.append(
+            _pm.Note(velocity=64, pitch=_p,
+                     start=_i * _NOTE_SECONDS, end=(_i + 1) * _NOTE_SECONDS)
+        )
+    _flat.instruments.append(_piano)
+    _flat_audio = _flat.synthesize(fs=_SR)
+
+    mo.vstack([
+        mo.md(f"**Training example:** `{os.path.basename(_example)}`"),
+        mo.ui.tabs({
+            f"Original performance (first {_CLIP_SECONDS}s)":
+                mo.audio(src=_original_audio, rate=_SR),
+            f"As the model sees it (first {len(_pitches)} notes)":
+                mo.audio(src=_flat_audio, rate=_SR),
+        }),
+    ])
+    return
 
 
 @app.cell(hide_code=True)
 def _(mo):
-    mo.md(
-        """
+    mo.md("""
     ## Vocabulary and Tokenization
 
     For music, our vocabulary consists of:
     - MIDI note values (0-127)
     - Special tokens: <PAD> (padding), <START> (sequence start), <END> (sequence end)
-    """
-    )
+    """)
     return
 
 
@@ -144,14 +193,12 @@ def _(music_data):
 
 @app.cell(hide_code=True)
 def _(mo):
-    mo.md(
-        """
+    mo.md("""
     ## Sequence Creation
 
     We'll create fixed-length sequences of musical events. Each sequence will be used to predict
     the next note, similar to language modeling.
-    """
-    )
+    """)
     return
 
 
@@ -184,7 +231,9 @@ def _(DataLoader, Dataset, encoded_music, torch):
 
 @app.cell(hide_code=True)
 def _(mo):
-    mo.md("""Let's examine a sample batch of sequences:""")
+    mo.md("""
+    Let's examine a sample batch of sequences:
+    """)
     return
 
 
@@ -200,8 +249,7 @@ def _(music_loader):
 
 @app.cell(hide_code=True)
 def _(mo):
-    mo.md(
-        """
+    mo.md("""
     ## Transformer Architecture Components
 
     We'll use the same transformer architecture as for text generation:
@@ -209,8 +257,7 @@ def _(mo):
     2. Token and position embeddings
     3. Multi-head attention
     4. Feed-forward layers
-    """
-    )
+    """)
     return
 
 
@@ -242,6 +289,7 @@ def _(nn, torch):
             pos_embeddings = self.pos_emb(positions)
             token_embeddings = self.token_emb(x)
             return token_embeddings + pos_embeddings
+
     return (TokenAndPositionEmbedding,)
 
 
@@ -278,19 +326,18 @@ def _(causal_attention_mask, nn):
             x = self.ln_2(x + ffn_output)
 
             return x, attn_weights
+
     return (TransformerBlock,)
 
 
 @app.cell(hide_code=True)
 def _(mo):
-    mo.md(
-        """
+    mo.md("""
     ## Music Transformer Model
 
     We now assemble all components into a complete music generation transformer.
     This model will learn to predict the next note given a sequence of previous notes.
-    """
-    )
+    """)
     return
 
 
@@ -320,18 +367,17 @@ def _(TokenAndPositionEmbedding, TransformerBlock, nn):
 
             logits = self.lm_head(x)
             return logits, attn_weights_list
+
     return (MusicTransformer,)
 
 
 @app.cell(hide_code=True)
 def _(mo):
-    mo.md(
-        """
+    mo.md("""
     ## Training Function
 
     We'll train the model using cross-entropy loss to predict the next note in each sequence.
-    """
-    )
+    """)
     return
 
 
@@ -376,18 +422,17 @@ def _():
             print(f"Epoch {epoch+1}/{epochs} - Average Loss: {epoch_loss:.4f}")
 
         return loss_history
+
     return (train_music_transformer,)
 
 
 @app.cell(hide_code=True)
 def _(mo):
-    mo.md(
-        """
+    mo.md("""
     ## Hyperparameters
 
     Let's define the hyperparameters for our music transformer:
-    """
-    )
+    """)
     return
 
 
@@ -418,13 +463,11 @@ def _(VOCAB_SIZE):
 
 @app.cell(hide_code=True)
 def _(mo):
-    mo.md(
-        """
+    mo.md("""
     ## Model Training
 
     Now let's instantiate and train the model:
-    """
-    )
+    """)
     return
 
 
@@ -461,13 +504,11 @@ def _(
 
 @app.cell(hide_code=True)
 def _(mo):
-    mo.md(
-        """
+    mo.md("""
     ## Visualize Training Progress
 
     Let's plot the training loss over epochs:
-    """
-    )
+    """)
     return
 
 
@@ -485,14 +526,12 @@ def _(loss_history, plt):
 
 @app.cell(hide_code=True)
 def _(mo):
-    mo.md(
-        """
+    mo.md("""
     ## Music Generation
 
     Now we can use the trained model to generate new musical sequences!
     The generator will predict the next note based on the current sequence.
-    """
-    )
+    """)
     return
 
 
@@ -553,19 +592,18 @@ def _(decode_note, device, torch):
             print(f"MIDI sequence: {generated}")
 
             return generated, generated_notes
+
     return (MusicGenerator,)
 
 
 @app.cell(hide_code=True)
 def _(mo):
-    mo.md(
-        """
+    mo.md("""
     ## Generate Music
 
     Let's generate some music! We'll start with a seed sequence (C major scale start)
     and let the model continue the melody.
-    """
-    )
+    """)
     return
 
 
@@ -591,13 +629,11 @@ def _(MusicGenerator, VOCAB_SIZE, music_model):
 
 @app.cell(hide_code=True)
 def _(mo):
-    mo.md(
-        """
+    mo.md("""
     ## Visualize Generated Music
 
     Let's create a piano roll visualization of the generated sequences:
-    """
-    )
+    """)
     return
 
 
@@ -637,13 +673,11 @@ def _(generated_high, generated_low, generated_med, plt):
 
 @app.cell(hide_code=True)
 def _(mo):
-    mo.md(
-        """
+    mo.md("""
     ## Export to MIDI and Audio
 
     Now let's export the generated music to MIDI files that can be played!
-    """
-    )
+    """)
     return
 
 
@@ -669,6 +703,7 @@ def _():
         mid.save(filename)
         print(f"✓ MIDI file saved as '{filename}'")
         return filename
+
     return (export_to_midi,)
 
 
@@ -683,6 +718,27 @@ def _(export_to_midi, generated_high, generated_low, generated_med):
 
 @app.cell
 def _():
+    return
+
+
+@app.cell
+def _(mo):
+    import pretty_midi as pm
+
+    SAMPLE_RATE = 22050
+
+    def midi_player(midi_path):
+        """Render a MIDI file to a waveform and return a marimo audio player"""
+        waveform = pm.PrettyMIDI(midi_path).synthesize(fs=SAMPLE_RATE)
+        return mo.audio(src=waveform, rate=SAMPLE_RATE)
+
+    mo.ui.tabs(
+        {
+            "Low temp (0.5)": midi_player("generated_low_temp.mid"),
+            "Medium temp (1.0)": midi_player("generated_med_temp.mid"),
+            "High temp (1.5)": midi_player("generated_high_temp.mid"),
+        }
+    )
     return
 
 
